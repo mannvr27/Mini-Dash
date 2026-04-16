@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Dash Creator - Rotation & Hitboxes</title>
+    <style>
+        body { margin: 0; background: #111; color: white; font-family: sans-serif; overflow: hidden; display: flex; justify-content: center; align-items: center; height: 100vh; }
+        canvas { border: 2px solid #555; background: #000; display: block; }
+        #ui { position: absolute; top: 10px; left: 10px; pointer-events: none; }
+        
+        .menu { position: absolute; display: flex; flex-direction: column; gap: 15px; text-align: center; background: rgba(0,0,0,0.9); padding: 30px; border-radius: 10px; border: 2px solid #3498db; width: 400px; max-height: 80vh; overflow-y: auto; z-index: 10; }
+        .level-item { display: flex; justify-content: space-between; align-items: center; background: #222; padding: 10px; border-radius: 5px; margin-bottom: 5px; border: 1px solid #444; }
+        
+        button { padding: 10px 15px; font-size: 14px; cursor: pointer; background: #3498db; border: none; color: white; border-radius: 5px; transition: 0.2s; }
+        button:hover { background: #2980b9; }
+        button.delete { background: #e74c3c; }
+        button.delete:hover { background: #c0392b; }
+        button.deselect { background: #7f8c8d; }
+        button.deselect:hover { background: #95a5a6; }
+        button.main { padding: 15px 40px; font-size: 20px; width: 100%; }
+
+        .toolbar { position: absolute; bottom: 10px; left: 10px; display: flex; gap: 5px; pointer-events: auto; background: rgba(0,0,0,0.8); padding: 10px; border-radius: 5px; border: 1px solid #555; }
+        .tool-btn { padding: 5px 10px; background: #444; border: 1px solid #777; color: white; cursor: pointer; font-size: 12px;}
+        .active { background: #f1c40f; color: black; border-color: white; font-weight: bold; }
+        .tool-btn.select-tool { background: #9b59b6; }
+        .tool-btn.select-tool.active { background: #e082ff; color: white; }
+
+        #selection-ui { position: absolute; pointer-events: auto; display: none; z-index: 5; display: flex; flex-direction: column; gap: 2px; }
+        #selection-ui button { padding: 4px 8px; font-size: 10px; border: 1px solid rgba(255,255,255,0.3); }
+    </style>
+</head>
+<body>
+
+    <div id="menu-main" class="menu">
+        <h1>DASH CREATOR</h1>
+        <button class="main" onclick="showLevelBrowser()">OPEN LEVELS</button>
+    </div>
+
+    <div id="menu-levels" class="menu" style="display:none">
+        <h2>YOUR LEVELS</h2>
+        <div id="level-list"></div>
+        <hr style="width:100%; border: 0; border-top: 1px solid #444; margin: 10px 0;">
+        <button onclick="createNewLevel()">+ CREATE NEW LEVEL</button>
+        <button onclick="setState('MENU')">BACK</button>
+    </div>
+
+    <div id="ui"><div id="instructions"></div></div>
+
+    <div id="selection-ui">
+        <button class="delete" onclick="deleteSelectedObject()">DELETE (X)</button>
+        <button class="deselect" onclick="deselect()">DESELECT</button>
+    </div>
+
+    <div id="editor-ui" class="toolbar" style="display:none">
+        <button class="tool-btn select-tool" id="btn-SELECT" onclick="setTool('SELECT')">[0] SELECT</button>
+        <div style="width: 2px; background: #555; margin: 0 5px;"></div>
+        <button class="tool-btn active" id="btn-BLOCK" onclick="setTool('BLOCK')">[1] Block</button>
+        <button class="tool-btn" id="btn-SPIKE" onclick="setTool('SPIKE')">[2] Spike</button>
+        <button class="tool-btn" id="btn-SP1" onclick="setTool('SP1')">[3] Slow</button>
+        <button class="tool-btn" id="btn-SP2" onclick="setTool('SP2')">[4] Normal</button>
+        <button class="tool-btn" id="btn-SP3" onclick="setTool('SP3')">[5] Fast</button>
+        <button class="tool-btn" id="btn-SP4" onclick="setTool('SP4')">[6] 3x</button>
+        <button class="tool-btn" id="btn-SP5" onclick="setTool('SP5')">[7] 4x</button>
+        <span id="level-name-display" style="margin-left:15px; font-size:11px; color:#aaa; align-self:center;"></span>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = 800;
+canvas.height = 400;
+
+// --- STATE ---
+let state = 'MENU';
+let scrollX = 0, scrollY = 0;
+let cellSize = 60;
+let portalVisualHeight = 120;
+let groundY = 360;
+let currentTool = 'BLOCK';
+let selectedObjectIndex = -1;
+let nudgeAmount = cellSize / 10;
+let rotationStep = 5;
+let showHitboxes = false;
+
+let levels = JSON.parse(localStorage.getItem('dashLevels')) || {};
+let currentLevelId = null;
+let levelData = [];
+
+const speeds = {
+    'SP1': { val: 6.4, color: '#e67e22' },
+    'SP2': { val: 8, color: '#3498db' },
+    'SP3': { val: 9.94, color: '#2ecc71' },
+    'SP4': { val: 12, color: '#fd79a8' },
+    'SP5': { val: 14.72, color: '#d63031'}
+};
+
+let player = { x: 50, y: 0, w: 54, h: 54, dy: 0, gravity: 0.8, jumpPower: -14, grounded: false };
+const keys = {};
+
+// --- PERSISTENCE ---
+function saveToStorage() { if (currentLevelId) { levels[currentLevelId].data = levelData; localStorage.setItem('dashLevels', JSON.stringify(levels)); } }
+
+function showLevelBrowser() {
+    state = 'BROWSER';
+    document.getElementById('menu-main').style.display = 'none';
+    document.getElementById('menu-levels').style.display = 'flex';
+    renderLevelList();
+}
+
+function renderLevelList() {
+    const list = document.getElementById('level-list');
+    list.innerHTML = '';
+    Object.keys(levels).forEach(id => {
+        const item = document.createElement('div');
+        item.className = 'level-item';
+        item.innerHTML = `<span>${levels[id].name}</span><div class="level-btns"><button onclick="loadLevel('${id}', 'PLAY')">Play</button><button onclick="loadLevel('${id}', 'CREATE')">Edit</button><button class="delete" onclick="deleteLevel('${id}')">✖</button></div>`;
+        list.appendChild(item);
+    });
+}
+
+function createNewLevel() {
+    const name = prompt("Level Name:", "My New Level");
+    if (!name) return;
+    const id = 'level_' + Date.now();
+    levels[id] = { name: name, data: [] };
+    saveToStorage();
+    loadLevel(id, 'CREATE');
+}
+
+function loadLevel(id, targetState) {
+    currentLevelId = id;
+    levelData = levels[id].data;
+    deselect();
+    document.getElementById('level-name-display').innerText = levels[id].name.toUpperCase();
+    setState(targetState);
+}
+
+function deleteLevel(id) { if (confirm("Delete this level?")) { delete levels[id]; saveToStorage(); renderLevelList(); } }
+
+// --- SELECTION & EDITING ---
+function deselect() { selectedObjectIndex = -1; }
+
+function deleteSelectedObject() {
+    if (selectedObjectIndex > -1) {
+        levelData.splice(selectedObjectIndex, 1);
+        deselect();
+        saveToStorage();
+    }
+}
+
+function updateSelectionUI() {
+    const ui = document.getElementById('selection-ui');
+    if (state === 'CREATE' && selectedObjectIndex > -1) {
+        const obj = levelData[selectedObjectIndex];
+        const rect = canvas.getBoundingClientRect();
+        const screenX = obj.x - scrollX + rect.left;
+        const screenY = obj.y - scrollY + rect.top;
+
+        ui.style.display = 'flex';
+        ui.style.left = (screenX + cellSize + 5) + 'px'; 
+        ui.style.top = (screenY) + 'px';
+    } else {
+        ui.style.display = 'none';
+    }
+}
+
+// --- INPUTS ---
+window.onkeydown = (e) => {
+    keys[e.code] = true;
+    if (e.code === 'KeyH') showHitboxes = !showHitboxes;
+    if (e.code === 'KeyR' && state === 'PLAY') setState('PLAY');
+    if (e.code === 'Escape') {
+        if (state === 'CREATE') saveToStorage();
+        deselect();
+        showLevelBrowser();
+    }
+    if (state === 'CREATE') {
+        const toolMap = {'Digit0':'SELECT', 'Digit1':'BLOCK', 'Digit2':'SPIKE', 'Digit3':'SP1', 'Digit4':'SP2', 'Digit5':'SP3', 'Digit6':'SP4', 'Digit7':'SP5'};
+        if(toolMap[e.code]) setTool(toolMap[e.code]);
+
+        if (selectedObjectIndex > -1) {
+            const obj = levelData[selectedObjectIndex];
+            if (e.code === 'KeyW') obj.y -= nudgeAmount;
+            if (e.code === 'KeyS') obj.y += nudgeAmount;
+            if (e.code === 'KeyA') obj.x -= nudgeAmount;
+            if (e.code === 'KeyD') obj.x += nudgeAmount;
+            
+            if (obj.type !== 'BLOCK') {
+                if (!obj.rotation) obj.rotation = 0;
+                if (e.code === 'KeyQ') obj.rotation -= rotationStep;
+                if (e.code === 'KeyE') obj.rotation += rotationStep;
+                obj.rotation = (obj.rotation + 360) % 360;
+            }
+
+            if (e.code === 'KeyX') deleteSelectedObject();
+            if (['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE', 'KeyX'].includes(e.code)) saveToStorage();
+        }
+    }
+};
+window.onkeyup = (e) => keys[e.code] = false;
+
+canvas.onmousedown = (e) => {
+    if (state !== 'CREATE') return;
+    const rect = canvas.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left + scrollX;
+    const mouseY = e.clientY - rect.top + scrollY;
+
+    if (currentTool === 'SELECT') {
+        const index = levelData.findIndex(o => 
+            mouseX > o.x && mouseX < o.x + cellSize &&
+            mouseY > o.y && mouseY < o.y + cellSize
+        );
+        selectedObjectIndex = index;
+    } else {
+        const gridX = Math.floor(mouseX / cellSize) * cellSize;
+        const gridY = Math.floor(mouseY / cellSize) * cellSize;
+        const existing = levelData.find(o => o.x === gridX && o.y === gridY);
+        if(!existing) {
+            levelData.push({ x: gridX, y: gridY, type: currentTool, rotation: 0 });
+            saveToStorage();
+        }
+    }
+};
+
+function setTool(t) {
+    currentTool = t;
+    document.querySelectorAll('.tool-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById('btn-' + t).classList.add('active');
+}
+
+function setState(s) {
+    state = s;
+    document.getElementById('menu-main').style.display = (s === 'MENU') ? 'flex' : 'none';
+    document.getElementById('menu-levels').style.display = (s === 'BROWSER') ? 'flex' : 'none';
+    document.getElementById('editor-ui').style.display = (s === 'CREATE') ? 'flex' : 'none';
+    if (s === 'PLAY') {
+        deselect();
+        player.x = 50; player.y = groundY - player.h;
+        player.dy = 0; scrollX = 0; scrollY = 0; currentSpeed = 8;
+    }
+    updateUI();
+}
+
+function updateUI() {
+    const ins = document.getElementById('instructions');
+    ins.innerHTML = (state === 'CREATE') ? "SELECT [0] | Build [1-7] | WASD Nudge | Q/E Rotate | H Hitboxes" : 
+                    (state === 'PLAY') ? "PLAY: [UP] Jump | [R] Reset | [ESC] Quit | [H] Hitboxes" : "";
+}
+
+// --- ENGINE ---
+function gameLoop() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    if (state === 'CREATE') {
+        if (keys['ArrowRight']) scrollX += 10;
+        if (keys['ArrowLeft']) scrollX -= 10;
+        if (keys['ArrowUp']) scrollY -= 10;
+        if (keys['ArrowDown']) scrollY += 10;
+        drawLevel();
+        drawPlayer(); 
+        updateSelectionUI();
+    } 
+    else if (state === 'PLAY') {
+        scrollX += currentSpeed;
+        player.x += currentSpeed;
+        player.dy += player.gravity;
+        player.y += player.dy;
+
+        let targetY = player.y - canvas.height / 2;
+        if (targetY < -50) scrollY += (targetY - scrollY) * 0.1;
+        else scrollY += (0 - scrollY) * 0.1;
+
+        if (player.y + player.h > groundY) {
+            player.y = groundY - player.h; player.dy = 0; player.grounded = true;
+        } else { player.grounded = false; }
+
+        levelData.forEach(obj => {
+            if (obj.type === 'SPIKE') {
+                let sW = cellSize * 0.4, sH = cellSize * 0.4;
+                let sX = obj.x + (cellSize - sW) / 2, sY = obj.y + (cellSize - sH);
+                if (player.x < sX + sW && player.x + player.w > sX && player.y < sY + sH && player.y + player.h > sY) setState('PLAY'); 
+            } 
+            else if (speeds[obj.type]) {
+                let pTop = obj.y - 30, pBot = obj.y + 90;
+                if (player.x < obj.x + cellSize && player.x + player.w > obj.x && player.y < pBot && player.y + player.h > pTop) currentSpeed = speeds[obj.type].val;
+            } 
+            else if (obj.type === 'BLOCK') {
+                if (player.x < obj.x + cellSize && player.x + player.w > obj.x && player.y < obj.y + cellSize && player.y + player.h > obj.y) {
+                    if (player.dy >= 0 && player.y + player.h > obj.y && player.y + player.h < obj.y + 30) {
+                        player.y = obj.y - player.h; player.dy = 0; player.grounded = true;
+                    } else if (player.x + player.w > obj.x + 10) {
+                        setState('PLAY');
+                    }
+                }
+            }
+        });
+
+        if (keys['ArrowUp'] && player.grounded) player.dy = player.jumpPower;
+        drawLevel();
+        drawPlayer();
+    }
+    requestAnimationFrame(gameLoop);
+}
+
+function drawLevel() {
+    ctx.save();
+    ctx.translate(-scrollX, -scrollY);
+    ctx.fillStyle = '#222';
+    ctx.fillRect(scrollX, groundY, canvas.width, 1000); 
+
+    levelData.forEach((obj, index) => {
+        const isSelected = (state === 'CREATE' && index === selectedObjectIndex);
+        
+        ctx.save();
+        ctx.translate(obj.x + cellSize / 2, obj.y + cellSize / 2);
+        if (obj.rotation) ctx.rotate(obj.rotation * Math.PI / 180);
+        
+        if (isSelected) {
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = "#f1c40f";
+            ctx.strokeStyle = "#f1c40f";
+            ctx.lineWidth = 4;
+            ctx.strokeRect(-cellSize/2 - 2, -cellSize/2 - 2, cellSize + 4, cellSize + 4);
+        }
+
+        if (obj.type === 'BLOCK') {
+            ctx.fillStyle = '#3498db';
+            ctx.fillRect(-cellSize/2, -cellSize/2, cellSize, cellSize);
+            ctx.strokeStyle = 'white'; ctx.strokeRect(-cellSize/2, -cellSize/2, cellSize, cellSize);
+            if(showHitboxes) { ctx.fillStyle = 'rgba(0, 0, 255, 0.4)'; ctx.fillRect(-cellSize/2, -cellSize/2, cellSize, cellSize); }
+        } else if (obj.type === 'SPIKE') {
+            ctx.fillStyle = '#e74c3c';
+            ctx.beginPath(); 
+            ctx.moveTo(-cellSize/2, cellSize/2); 
+            ctx.lineTo(0, -cellSize/2); 
+            ctx.lineTo(cellSize/2, cellSize/2); 
+            ctx.fill();
+            if(showHitboxes) {
+                let sW = cellSize * 0.4, sH = cellSize * 0.4;
+                ctx.fillStyle = 'rgba(255, 0, 0, 0.5)';
+                ctx.fillRect(-sW/2, cellSize/2 - sH, sW, sH);
+            }
+        } else if (speeds[obj.type]) {
+            ctx.fillStyle = speeds[obj.type].color; ctx.beginPath();
+            ctx.ellipse(0, 0, cellSize/4, portalVisualHeight/2, 0, 0, Math.PI * 2);
+            ctx.fill(); ctx.strokeStyle = 'white'; ctx.lineWidth = 3; ctx.stroke();
+            if(showHitboxes) { ctx.fillStyle = 'rgba(255, 255, 255, 0.2)'; ctx.fillRect(-cellSize/2, -60, cellSize, 120); }
+        }
+
+        if (isSelected && obj.type !== 'BLOCK') {
+            ctx.rotate(-(obj.rotation || 0) * Math.PI / 180);
+            ctx.fillStyle = "white";
+            ctx.font = "bold 14px sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText((obj.rotation || 0) + "°", 0, -cellSize/2 - 10);
+        }
+
+        ctx.restore();
+    });
+    ctx.restore();
+}
+
+function drawPlayer() {
+    ctx.save(); ctx.translate(0, -scrollY);
+    let drawX = (state === 'PLAY') ? 50 : player.x - scrollX;
+    ctx.fillStyle = '#f1c40f'; ctx.fillRect(drawX, player.y, player.w, player.h);
+    ctx.strokeStyle = 'white'; ctx.strokeRect(drawX, player.y, player.w, player.h);
+    if(showHitboxes) {
+        ctx.strokeStyle = 'lime';
+        ctx.strokeRect(drawX, player.y, player.w, player.h);
+    }
+    ctx.restore();
+}
+
+gameLoop();
+setState('MENU');
+</script>
+</body>
+</html>
